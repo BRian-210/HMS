@@ -8,10 +8,11 @@ import {
 } from 'lucide-react'
 
 type Page = 'Overview' | 'Patients' | 'Appointments' | 'Electronic medical records' | 'Admissions' | 'Departments' | 'Staff' | 'Administration' | 'Pharmacy' | 'Laboratory' | 'Bed management' | 'Billing'
-type UserRole = 'System Administrator' | 'Hospital Administrator' | 'Receptionist' | 'Doctor' | 'Nurse' | 'Laboratory Technician' | 'Pharmacist' | 'Accountant' | 'Patient'
+type UserRole = 'System Administrator' | 'Hospital Administrator' | 'Receptionist' | 'Doctor' | 'Nurse' | 'Laboratory Technician' | 'Pharmacist' | 'Accountant'
+type ApiUser = { id: string; email: string; full_name: string; role: string; facility_name: string }
 type Patient = { name: string; id: string; initials: string; color: string; department: string; doctor: string; status: string; time: string; apiId?: string; phone?: string; email?: string; dateOfBirth?: string; emergencyContactName?: string; emergencyContactPhone?: string }
 type Appointment = { name: string; initials: string; color: string; detail: string; time: string; status: string; id?: string; apiId?: string; scheduledDate?: string }
-type ApiPatient = { id: string; medical_record_number: string; full_name: string; department_id: string | null; phone: string; email: string; date_of_birth?: string | null; emergency_contact_name: string; emergency_contact_phone: string }
+type ApiPatient = { id: string; medical_record_number: string; full_name: string; department_id: string | null; phone?: string; email?: string; date_of_birth?: string | null; emergency_contact_name?: string; emergency_contact_phone?: string }
 type ApiDepartment = { id: string; name: string; lead_name: string; staff_count: number; bed_capacity: number; beds_occupied: number }
 type ApiStaff = { id: string; full_name: string; role: string; department_id: string | null; email: string; shift_status: string }
 type ApiAppointment = { id: string; patient_id: string; department_id: string | null; clinician_name: string; scheduled_date: string; scheduled_time: string; visit_type: string; status: string }
@@ -31,8 +32,10 @@ const apiBase = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`${apiBase}${path}`, { ...init, headers })
+  const response = await fetch(`${apiBase}${path}`, { ...init, headers, credentials: 'include' })
+  if (response.status === 401 && path !== '/api/auth/login') window.dispatchEvent(new Event('northstar:unauthenticated'))
   if (!response.ok) throw new Error(`Request failed (${response.status})`)
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }
 const todayInput = (date = new Date()) => { const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000); return local.toISOString().slice(0, 10) }
@@ -48,25 +51,56 @@ const rolePages: Record<UserRole, Page[]> = {
   'System Administrator': nav.map(item => item.label).concat(['Laboratory', 'Bed management']),
   'Hospital Administrator': nav.map(item => item.label).filter(item => item !== 'Administration').concat(['Laboratory', 'Bed management']),
   Receptionist: ['Overview', 'Patients', 'Appointments', 'Admissions'],
-  Doctor: ['Overview', 'Patients', 'Appointments', 'Electronic medical records', 'Laboratory'],
+  Doctor: ['Overview', 'Patients', 'Appointments', 'Electronic medical records', 'Laboratory', 'Pharmacy'],
   Nurse: ['Overview', 'Patients', 'Appointments', 'Electronic medical records', 'Admissions', 'Bed management'],
   'Laboratory Technician': ['Overview', 'Patients', 'Laboratory'],
   Pharmacist: ['Overview', 'Patients', 'Pharmacy'],
   Accountant: ['Overview', 'Patients', 'Billing'],
-  Patient: ['Overview', 'Appointments', 'Electronic medical records', 'Billing'],
 }
-const roleNames: Record<UserRole, string> = {
-  'System Administrator': 'Alex Morgan', 'Hospital Administrator': 'Sarah Chen', Receptionist: 'Jordan Lee',
-  Doctor: 'Dr. Emily Carter', Nurse: 'Taylor Brooks', 'Laboratory Technician': 'Dr. Sophia Patel',
-  Pharmacist: 'Morgan Diaz', Accountant: 'Casey Nguyen', Patient: 'Olivia Rhye',
+const roleByApiName: Record<string, UserRole> = {
+  system_admin: 'System Administrator',
+  facility_admin: 'Hospital Administrator',
+  receptionist: 'Receptionist',
+  doctor: 'Doctor',
+  nurse: 'Nurse',
+  laboratory_technician: 'Laboratory Technician',
+  pharmacist: 'Pharmacist',
+  accountant: 'Accountant',
 }
 function Avatar({ initials, color, small = false }: { initials: string; color: string; small?: boolean }) {
   return <span className={`avatar ${color} ${small ? 'avatar-small' : ''}`}>{initials}</span>
 }
 
+function SignInPage({ email, password, error, loading, onEmail, onPassword, onSubmit }: {
+  email: string
+  password: string
+  error: string
+  loading: boolean
+  onEmail: (value: string) => void
+  onPassword: (value: string) => void
+  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void
+}) {
+  return <main className="auth-screen">
+    <form className="auth-card" onSubmit={onSubmit}>
+      <div className="brand"><span className="brand-mark"><Activity size={20} strokeWidth={2.5} /></span><span>northstar<span className="brand-health">health</span></span></div>
+      <h1>Sign in to your hospital</h1>
+      <p>Use your hospital account to access patient and operations data.</p>
+      <label>Email address<input required autoComplete="username" type="email" value={email} onChange={event => onEmail(event.target.value)} /></label>
+      <label>Password<input required autoComplete="current-password" type="password" value={password} onChange={event => onPassword(event.target.value)} /></label>
+      {error && <span className="form-error" role="alert">{error}</span>}
+      <button className="primary-button" type="submit" disabled={loading}>{loading ? 'Signing in…' : 'Sign in'}</button>
+    </form>
+  </main>
+}
+
 function App() {
   const [page, setPage] = useState<Page>('Overview')
-  const [role, setRole] = useState<UserRole>('Hospital Administrator')
+  const [principal, setPrincipal] = useState<ApiUser | null>(null)
+  const [authChecked, setAuthChecked] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [signInEmail, setSignInEmail] = useState('')
+  const [signInPassword, setSignInPassword] = useState('')
+  const [signInLoading, setSignInLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [range, setRange] = useState('Last 7 days')
   const [scheduleDate, setScheduleDate] = useState(todayInput())
@@ -91,16 +125,67 @@ function App() {
   const [claimRecords, setClaimRecords] = useState<ApiInsuranceClaim[]>([])
   const [clinicalRecords, setClinicalRecords] = useState<ApiClinicalRecord[]>([])
   const [admissionRecords, setAdmissionRecords] = useState<ApiAdmission[]>([])
+  const role = principal ? roleByApiName[principal.role] : undefined
+
+  useEffect(() => {
+    let active = true
+    const handleUnauthenticated = () => {
+      setPrincipal(null)
+      setAuthError('Your session has expired. Sign in again.')
+    }
+    window.addEventListener('northstar:unauthenticated', handleUnauthenticated)
+    void apiRequest<ApiUser>('/api/auth/me')
+      .then(user => { if (active) setPrincipal(user) })
+      .catch(error => {
+        if (active && !String(error).includes('(401)')) setAuthError('The sign-in service is unavailable. Try again shortly.')
+      })
+      .finally(() => { if (active) setAuthChecked(true) })
+    return () => {
+      active = false
+      window.removeEventListener('northstar:unauthenticated', handleUnauthenticated)
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
     const load = async () => {
+      if (!principal || !role) {
+        setApiLive(false)
+        return
+      }
+      setApiLive(false)
+      setSummary(null)
+      setPatientRecords([])
+      setDepartmentRecords([])
+      setStaffRecords([])
+      setMedicationRecords([])
+      setPrescriptionRecords([])
+      setLabRecords([])
+      setBedRecords([])
+      setInvoiceRecords([])
+      setPaymentRecords([])
+      setClaimRecords([])
+      setClinicalRecords([])
+      setAdmissionRecords([])
+      setAppointments([])
       try {
+        const administrator = role === 'System Administrator' || role === 'Hospital Administrator'
+        const isOneOf = (...roles: UserRole[]) => administrator || roles.includes(role)
         const [overview, apiPeople, apiDepts, apiAppts, apiStaff, apiMeds, apiPrescriptions, apiLabs, apiBeds, apiInvoices, apiClinical, apiAdmissions, apiPayments, apiClaims] = await Promise.all([
-          apiRequest<ApiSummary>('/api/dashboard'), apiRequest<ApiPatient[]>('/api/patients'), apiRequest<ApiDepartment[]>('/api/departments'),
-          apiRequest<ApiAppointment[]>(`/api/appointments?day=${scheduleDate}`), apiRequest<ApiStaff[]>('/api/staff'),
-          apiRequest<ApiMedication[]>('/api/pharmacy'), apiRequest<ApiPrescription[]>('/api/prescriptions'), apiRequest<ApiLab[]>('/api/lab-results'), apiRequest<ApiBed[]>('/api/beds'), apiRequest<ApiInvoice[]>('/api/invoices'),
-          apiRequest<ApiClinicalRecord[]>('/api/clinical-records'), apiRequest<ApiAdmission[]>('/api/admissions'), apiRequest<ApiPayment[]>('/api/payments'), apiRequest<ApiInsuranceClaim[]>('/api/insurance-claims'),
+          apiRequest<ApiSummary>('/api/dashboard'),
+          apiRequest<ApiPatient[]>('/api/patients'),
+          apiRequest<ApiDepartment[]>('/api/departments'),
+          isOneOf('Receptionist', 'Doctor', 'Nurse') ? apiRequest<ApiAppointment[]>(`/api/appointments?day=${scheduleDate}`) : Promise.resolve([] as ApiAppointment[]),
+          isOneOf('Doctor', 'Nurse') ? apiRequest<ApiStaff[]>('/api/staff') : Promise.resolve([] as ApiStaff[]),
+          isOneOf('Doctor', 'Nurse', 'Pharmacist') ? apiRequest<ApiMedication[]>('/api/pharmacy') : Promise.resolve([] as ApiMedication[]),
+          isOneOf('Doctor', 'Nurse', 'Pharmacist') ? apiRequest<ApiPrescription[]>('/api/prescriptions') : Promise.resolve([] as ApiPrescription[]),
+          isOneOf('Doctor', 'Nurse', 'Laboratory Technician') ? apiRequest<ApiLab[]>('/api/lab-results') : Promise.resolve([] as ApiLab[]),
+          isOneOf('Doctor', 'Nurse') ? apiRequest<ApiBed[]>('/api/beds') : Promise.resolve([] as ApiBed[]),
+          isOneOf('Accountant') ? apiRequest<ApiInvoice[]>('/api/invoices') : Promise.resolve([] as ApiInvoice[]),
+          isOneOf('Doctor', 'Nurse') ? apiRequest<ApiClinicalRecord[]>('/api/clinical-records') : Promise.resolve([] as ApiClinicalRecord[]),
+          isOneOf('Receptionist', 'Doctor', 'Nurse') ? apiRequest<ApiAdmission[]>('/api/admissions') : Promise.resolve([] as ApiAdmission[]),
+          isOneOf('Accountant') ? apiRequest<ApiPayment[]>('/api/payments') : Promise.resolve([] as ApiPayment[]),
+          isOneOf('Accountant') ? apiRequest<ApiInsuranceClaim[]>('/api/insurance-claims') : Promise.resolve([] as ApiInsuranceClaim[]),
         ])
         if (!active) return
         setSummary(overview); setApiLive(true); setDepartmentRecords(apiDepts); setStaffRecords(apiStaff); setMedicationRecords(apiMeds); setPrescriptionRecords(apiPrescriptions); setLabRecords(apiLabs); setBedRecords(apiBeds); setInvoiceRecords(apiInvoices); setClinicalRecords(apiClinical); setAdmissionRecords(apiAdmissions); setPaymentRecords(apiPayments); setClaimRecords(apiClaims)
@@ -115,25 +200,55 @@ function App() {
     }
     void load()
     return () => { active = false }
-  }, [scheduleDate])
+  }, [scheduleDate, principal?.id, role])
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(''), 3000); return () => clearTimeout(timer) }, [toast])
 
   const filteredPatients = useMemo(() => patientRecords.filter(p => `${p.name} ${p.id} ${p.department} ${p.doctor} ${p.phone || ''} ${p.emergencyContactName || ''}`.toLowerCase().includes(query.toLowerCase())), [patientRecords, query])
   const filteredAppointments = useMemo(() => appointments.filter(a => `${a.name} ${a.detail} ${a.status}`.toLowerCase().includes(query.toLowerCase())), [appointments, query])
-  const signedInPatient = role === 'Patient' ? patientRecords.find(person => person.name === roleNames.Patient) : undefined
-  const scopedAppointments = role === 'Patient' ? filteredAppointments.filter(item => item.name === signedInPatient?.name) : filteredAppointments
-  const scopedClinical = role === 'Patient' ? clinicalRecords.filter(record => record.patient_id === (signedInPatient?.apiId || signedInPatient?.id)) : clinicalRecords
-  const scopedInvoices = role === 'Patient' ? invoiceRecords.filter(invoice => invoice.patient_id === (signedInPatient?.apiId || signedInPatient?.id)) : invoiceRecords
+  const scopedAppointments = filteredAppointments
+  const scopedClinical = clinicalRecords
+  const scopedInvoices = invoiceRecords
   const notify = (message: string) => setToast(message)
 
   const openPage = (next: Page) => { setPage(next); setMobileMenu(false); setQuery(''); if (next === 'Overview') setScheduleDate(todayInput()) }
+  const signIn = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSignInLoading(true)
+    setAuthError('')
+    try {
+      const user = await apiRequest<ApiUser>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: signInEmail, password: signInPassword }),
+      })
+      if (!roleByApiName[user.role]) throw new Error('Unsupported account role')
+      setPrincipal(user)
+      setPage('Overview')
+      setSignInPassword('')
+    } catch {
+      setAuthError('Sign-in failed. Check your account details or contact your administrator.')
+    } finally {
+      setSignInLoading(false)
+    }
+  }
+  const signOut = async () => {
+    try {
+      await apiRequest<void>('/api/auth/logout', { method: 'POST' })
+      setPrincipal(null)
+      setAuthError('')
+    } catch {
+      notify('Could not sign out. Please try again.')
+    }
+  }
+
+  if (!authChecked) return <main className="auth-screen"><span>Checking your secure session…</span></main>
+  if (!principal || !role) return <SignInPage email={signInEmail} password={signInPassword} error={authError} loading={signInLoading} onEmail={setSignInEmail} onPassword={setSignInPassword} onSubmit={event => void signIn(event)} />
 
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
       <div className="brand"><span className="brand-mark"><Activity size={20} strokeWidth={2.5} /></span><span>northstar<span className="brand-health">health</span></span></div>
       <div className="workspace-label">HOSPITAL WORKSPACE</div>
-      <button className="hospital-switch" onClick={() => notify('You are viewing Northstar General Hospital')}>
-        <span className="hospital-symbol"><Plus size={17} strokeWidth={3} /></span><span className="hospital-name">Northstar General<small>hospital campus</small></span><ChevronDown size={15} className="muted-icon" />
+      <button className="hospital-switch" onClick={() => notify(`You are viewing ${principal.facility_name}`)}>
+        <span className="hospital-symbol"><Plus size={17} strokeWidth={3} /></span><span className="hospital-name">{principal.facility_name}<small>hospital campus</small></span><ChevronDown size={15} className="muted-icon" />
       </button>
       <div className="nav-label">WORKSPACE</div>
       <nav>{nav.filter(item => rolePages[role].includes(item.label)).map(item => { const Icon = item.icon; const badge = item.label === 'Patients' && apiLive ? summary?.patient_count.toLocaleString() : item.label === 'Appointments' && apiLive ? summary?.appointments_today.toString() : item.badge; return <button key={item.label} className={`nav-link ${page === item.label ? 'active' : ''}`} onClick={() => openPage(item.label)}><Icon size={18} strokeWidth={1.8} /><span>{item.label}</span>{badge && <span className="nav-badge">{badge}</span>}</button> })}</nav>
@@ -143,7 +258,7 @@ function App() {
       <div className="sidebar-spacer" />
       <div className="support-card"><span className="support-icon"><Activity size={16} /></span><strong>Need a hand?</strong><p>Our support team is here to help.</p><button onClick={() => notify('Support request started')}>Contact support <ArrowRight size={14} /></button></div>
       {role === 'System Administrator' && <button className={`nav-link settings-link ${page === 'Administration' ? 'active' : ''}`} onClick={() => openPage('Administration')}><Settings size={18} strokeWidth={1.8} /><span>System administration</span></button>}
-      <div className="sidebar-profile"><Avatar initials={roleNames[role].split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color="profile" /><span className="profile-name">{roleNames[role]}<small>{role}</small></span><MoreHorizontal size={18} className="muted-icon" /></div>
+      <div className="sidebar-profile"><Avatar initials={principal.full_name.split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color="profile" /><span className="profile-name">{principal.full_name}<small>{role}</small></span><MoreHorizontal size={18} className="muted-icon" /></div>
     </aside>
 
     {mobileMenu && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileMenu(false)} />}
@@ -154,29 +269,29 @@ function App() {
         <div className="topbar-actions">
           <label className="global-search"><Search size={17} /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search anything..." /><kbd>⌘ K</kbd></label>
           <div className="notification-wrap"><button className="icon-button notification-button" aria-label="Notifications" onClick={() => setShowNotifications(!showNotifications)}><Bell size={18} /><i /></button>{showNotifications && <div className="notification-popover"><strong>Notifications</strong><p><span className="notification-dot" /> 3 new lab results are ready for review.</p><p><span className="notification-dot peach-dot" /> Pharmacy stock is running low on 2 items.</p><button onClick={() => { setShowNotifications(false); notify('Notifications marked as read') }}>Mark all as read</button></div>}</div>
-          <div className="topbar-divider" /><div className="role-preview"><span>Preview role</span><select aria-label="Preview dashboard for role" value={role} onChange={e => { const next = e.target.value as UserRole; setRole(next); if (!rolePages[next].includes(page)) setPage('Overview') }}>{Object.keys(rolePages).map(name => <option key={name}>{name}</option>)}</select></div>
+          <div className="topbar-divider" /><button className="secondary-button" onClick={() => void signOut()}>Sign out</button>
         </div>
       </header>
 
-      {page === 'Overview' && (role === 'Hospital Administrator' ? <Dashboard range={range} setRange={setRange} onCreate={() => setShowModal(true)} appointments={appointments.filter(a => !a.scheduledDate || a.scheduledDate === scheduleDate)} patients={patientRecords} departments={departmentRecords} onPage={openPage} summary={summary} /> : <RoleDashboard role={role} onPage={openPage} onCreate={() => setShowModal(true)} patients={patientRecords} appointments={appointments} labs={labRecords} medications={medicationRecords} invoices={invoiceRecords} admissions={admissionRecords} clinical={clinicalRecords} beds={bedRecords} staff={staffRecords} />)}
-      {page === 'Patients' && <PatientsPage items={filteredPatients} onCreate={() => setShowPatientModal(true)} summary={summary} />}
-      {page === 'Appointments' && <AppointmentsPage items={scopedAppointments.filter(a => !a.scheduledDate || a.scheduledDate === scheduleDate)} date={scheduleDate} onDate={setScheduleDate} onCreate={() => setShowModal(true)} onStatus={async (appointment, next) => {
+      {page === 'Overview' && (role === 'Hospital Administrator' ? <Dashboard userName={principal.full_name} range={range} setRange={setRange} onCreate={() => setShowModal(true)} appointments={appointments.filter(a => !a.scheduledDate || a.scheduledDate === scheduleDate)} patients={patientRecords} departments={departmentRecords} onPage={openPage} summary={summary} /> : <RoleDashboard role={role} onPage={openPage} onCreate={() => setShowModal(true)} patients={patientRecords} appointments={appointments} labs={labRecords} medications={medicationRecords} invoices={invoiceRecords} admissions={admissionRecords} clinical={clinicalRecords} beds={bedRecords} staff={staffRecords} />)}
+      {page === 'Patients' && <PatientsPage items={filteredPatients} canCreate={role === 'System Administrator' || role === 'Hospital Administrator' || role === 'Receptionist'} onCreate={() => setShowPatientModal(true)} summary={summary} />}
+      {page === 'Appointments' && <AppointmentsPage items={scopedAppointments.filter(a => !a.scheduledDate || a.scheduledDate === scheduleDate)} date={scheduleDate} onDate={setScheduleDate} canCreate={role !== 'Nurse' && role !== 'Laboratory Technician' && role !== 'Pharmacist' && role !== 'Accountant'} onCreate={() => setShowModal(true)} onStatus={async (appointment, next) => {
         try { if (apiLive && appointment.apiId) await apiRequest<ApiAppointment>(`/api/appointments/${appointment.apiId}`, { method: 'PATCH', body: JSON.stringify({ status: next.toLowerCase().replaceAll(' ', '_') }) }); setAppointments(curr => curr.map(a => appointment.apiId ? a.apiId === appointment.apiId ? { ...a, status: next } : a : a.name === appointment.name && a.time === appointment.time ? { ...a, status: next } : a)); notify(`Appointment marked ${next.toLowerCase()}`) }
         catch { notify('Could not update appointment status.') }
       }} />}
-      {page === 'Electronic medical records' && <ClinicalRecordsPage data={scopedClinical} patients={role === 'Patient' && signedInPatient ? [signedInPatient] : patientRecords} live={apiLive} clinician={roleNames[role]} onUpdate={setClinicalRecords} />}
-      {page === 'Admissions' && <AdmissionsPage data={admissionRecords} patients={patientRecords} beds={bedRecords} departments={departmentRecords} live={apiLive} onUpdate={setAdmissionRecords} onBedsUpdate={setBedRecords} />}
+      {page === 'Electronic medical records' && <ClinicalRecordsPage data={scopedClinical} patients={patientRecords} live={apiLive} clinician={principal.full_name} onUpdate={setClinicalRecords} />}
+      {page === 'Admissions' && <AdmissionsPage data={admissionRecords} patients={patientRecords} beds={bedRecords} departments={departmentRecords} live={apiLive} canManage={role !== 'Receptionist'} onUpdate={setAdmissionRecords} onBedsUpdate={setBedRecords} />}
       {page === 'Departments' && <LiveDepartmentsPage data={departmentRecords} live={apiLive} />}
       {page === 'Staff' && <LiveStaffPage data={staffRecords} departments={departmentRecords} live={apiLive} onUpdate={setStaffRecords} />}
       {page === 'Administration' && <AdministrationPage staff={staffRecords} live={apiLive} />}
-      {page === 'Pharmacy' && <LivePharmacyPage data={medicationRecords} prescriptions={prescriptionRecords} patients={patientRecords} live={apiLive} onUpdate={setMedicationRecords} onCreate={() => setShowPrescriptionModal(true)} />}
-      {page === 'Laboratory' && <LaboratoryPage data={labRecords} patients={patientRecords} live={apiLive} onUpdate={setLabRecords} />}
+      {page === 'Pharmacy' && <LivePharmacyPage data={medicationRecords} prescriptions={prescriptionRecords} patients={patientRecords} live={apiLive} canRestock={role === 'System Administrator' || role === 'Hospital Administrator' || role === 'Pharmacist'} canPrescribe={role === 'System Administrator' || role === 'Hospital Administrator' || role === 'Doctor'} onUpdate={setMedicationRecords} onCreate={() => setShowPrescriptionModal(true)} />}
+      {page === 'Laboratory' && <LaboratoryPage data={labRecords} patients={patientRecords} live={apiLive} canRequest={role !== 'Laboratory Technician'} onUpdate={setLabRecords} />}
       {page === 'Bed management' && <BedsPage data={bedRecords} departments={departmentRecords} patients={patientRecords} live={apiLive} onUpdate={setBedRecords} />}
-      {page === 'Billing' && <BillingPage data={scopedInvoices} patients={role === 'Patient' && signedInPatient ? [signedInPatient] : patientRecords} payments={paymentRecords} claims={claimRecords} live={apiLive} onUpdate={setInvoiceRecords} onPaymentsUpdate={setPaymentRecords} onClaimsUpdate={setClaimRecords} />}
+      {page === 'Billing' && <BillingPage data={scopedInvoices} patients={patientRecords} payments={paymentRecords} claims={claimRecords} live={apiLive} onUpdate={setInvoiceRecords} onPaymentsUpdate={setPaymentRecords} onClaimsUpdate={setClaimRecords} />}
 
       <footer className="page-footer"><span>© {new Date().getFullYear()} Northstar Health</span><span><i className={`api-dot ${apiLive ? 'api-live' : ''}`} />{apiLive ? 'Connected to hospital API' : 'Hospital API unavailable'} <span className="footer-divider">·</span> Need help? <button onClick={() => notify('Support request started')}>Contact support</button></span></footer>
     </main>
-    {showModal && <AppointmentModal prefillName={role === 'Patient' ? roleNames.Patient : ''} lockPatient={role === 'Patient'} onClose={() => setShowModal(false)} onSave={async (a, patientName, department, scheduledDate) => {
+    {showModal && <AppointmentModal prefillName="" lockPatient={false} onClose={() => setShowModal(false)} onSave={async (a, patientName, department, scheduledDate) => {
       try {
         if (apiLive) {
           const existing = await apiRequest<ApiPatient[]>(`/api/patients?q=${encodeURIComponent(patientName)}`)
@@ -216,9 +331,9 @@ function App() {
   </div>
 }
 
-function Dashboard({ range, setRange, onCreate, appointments, patients: patientData, departments, onPage, summary }: { range: string; setRange: (s: string) => void; onCreate: () => void; appointments: Appointment[]; patients: Patient[]; departments: ApiDepartment[]; onPage: (p: Page) => void; summary: ApiSummary | null }) {
+function Dashboard({ userName, range, setRange, onCreate, appointments, patients: patientData, departments, onPage, summary }: { userName: string; range: string; setRange: (s: string) => void; onCreate: () => void; appointments: Appointment[]; patients: Patient[]; departments: ApiDepartment[]; onPage: (p: Page) => void; summary: ApiSummary | null }) {
   return <div className="page-content">
-    <div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> {todayLabel(new Date(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()}</div><h1>Good morning, Sarah <span className="wave">✳</span></h1><p className="page-subtitle">Here’s what’s happening across your hospital today.</p></div><button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button></div>
+    <div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> {todayLabel(new Date(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toUpperCase()}</div><h1>Good morning, {userName.split(' ')[0]} <span className="wave">✳</span></h1><p className="page-subtitle">Here’s what’s happening across your hospital today.</p></div><button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button></div>
 
     <section className="stats-grid" aria-label="Hospital overview">
       <StatCard label="Total patients" value={String(summary?.patient_count ?? 0)} delta="Live" up note="registered patients" icon={<UsersRound size={18} />} tone="blue" spark="M0 31 C10 27 11 18 20 23 S31 31 40 17 S53 23 63 11 S78 16 90 3" />
@@ -244,8 +359,6 @@ function Dashboard({ range, setRange, onCreate, appointments, patients: patientD
 }
 
 function RoleDashboard({ role, onPage, onCreate, patients: people, appointments, labs, medications, invoices, admissions, clinical, beds, staff }: { role: UserRole; onPage: (p: Page) => void; onCreate: () => void; patients: Patient[]; appointments: Appointment[]; labs: ApiLab[]; medications: ApiMedication[]; invoices: ApiInvoice[]; admissions: ApiAdmission[]; clinical: ApiClinicalRecord[]; beds: ApiBed[]; staff: ApiStaff[] }) {
-  const ownPatient = people.find(person => person.name === roleNames[role])
-  const ownAppointments = role === 'Patient' ? appointments.filter(item => item.name === ownPatient?.name) : appointments
   const pendingLabs = labs.filter(item => item.result_status === 'pending').length
   const lowStock = medications.filter(item => item.quantity <= item.reorder_level).length
   const outstanding = invoices.reduce((sum, invoice) => sum + invoice.total - invoice.amount_paid, 0)
@@ -253,7 +366,7 @@ function RoleDashboard({ role, onPage, onCreate, patients: people, appointments,
   const metrics: [string, string, string][] = role === 'System Administrator'
     ? [['Dashboard profiles', String(Object.keys(rolePages).length), 'Administration'], ['Staff directory', String(staff.length), 'Staff'], ['Workspace modules', String(rolePages[role].length - 1), 'Administration']]
     : role === 'Doctor'
-    ? [['Today’s appointments', String(ownAppointments.length), 'Appointments'], ['Clinical encounters', String(clinical.length), 'Electronic medical records'], ['Results to review', String(labs.filter(item => item.result_status === 'ready').length), 'Laboratory']]
+    ? [['Today’s appointments', String(appointments.length), 'Appointments'], ['Clinical encounters', String(clinical.length), 'Electronic medical records'], ['Results to review', String(labs.filter(item => item.result_status === 'ready').length), 'Laboratory']]
     : role === 'Nurse'
       ? [['Current inpatients', String(activeAdmissions), 'Admissions'], ['Beds available', String(beds.filter(item => item.status === 'available').length), 'Bed management'], ['Recent clinical records', String(clinical.length), 'Electronic medical records']]
       : role === 'Laboratory Technician'
@@ -262,22 +375,20 @@ function RoleDashboard({ role, onPage, onCreate, patients: people, appointments,
           ? [['Items below reorder level', String(lowStock), 'Pharmacy'], ['Active prescriptions', String(medications.length), 'Pharmacy'], ['Patients in directory', String(people.length), 'Patients']]
           : role === 'Accountant'
             ? [['Outstanding balance', `$${outstanding.toLocaleString('en-US', { minimumFractionDigits: 2 })}`, 'Billing'], ['Invoices to follow up', String(invoices.filter(invoice => invoice.status !== 'paid').length), 'Billing'], ['Payments recorded', String(invoices.filter(invoice => invoice.amount_paid > 0).length), 'Billing']]
-            : role === 'Patient'
-              ? [['Upcoming appointments', String(ownAppointments.length), 'Appointments'], ['Clinical visits', String(clinical.filter(record => !ownPatient || record.patient_id === (ownPatient.apiId || ownPatient.id)).length), 'Electronic medical records'], ['Open balance', `$${invoices.filter(invoice => !ownPatient || invoice.patient_id === (ownPatient.apiId || ownPatient.id)).reduce((sum, invoice) => sum + invoice.total - invoice.amount_paid, 0).toFixed(2)}`, 'Billing']]
-              : [['Patients registered', String(people.length), 'Patients'], ['Appointments today', String(appointments.length), 'Appointments'], ['Current admissions', String(activeAdmissions), 'Admissions']]
+            : [['Patients registered', String(people.length), 'Patients'], ['Appointments today', String(appointments.length), 'Appointments'], ['Current admissions', String(activeAdmissions), 'Admissions']]
   const actions = role === 'System Administrator' ? ['Administration', 'Staff', 'Departments', 'Overview'] as Page[] : rolePages[role].filter(item => item !== 'Overview').slice(0, 4)
-  const roleTitle = role === 'Patient' ? 'Your care at a glance' : role === 'System Administrator' ? 'System administration' : `${role} workspace`
-  const subtitle = role === 'Patient' ? 'Your appointments, records, and billing in one place.' : role === 'System Administrator' ? 'Review workspace profiles and the system configuration status.' : `Your ${role.toLowerCase()} worklist and key tasks for today.`
-  return <div className="page-content subpage role-dashboard"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> {todayLabel()}</div><h1>{roleTitle}</h1><p className="page-subtitle">{subtitle}</p></div>{rolePages[role].includes('Appointments') && role !== 'Patient' && <button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button>}</div>
+  const roleTitle = role === 'System Administrator' ? 'System administration' : `${role} workspace`
+  const subtitle = role === 'System Administrator' ? 'Review assigned workspace access and system configuration.' : `Your ${role.toLowerCase()} worklist and key tasks for today.`
+  return <div className="page-content subpage role-dashboard"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> {todayLabel()}</div><h1>{roleTitle}</h1><p className="page-subtitle">{subtitle}</p></div>{rolePages[role].includes('Appointments') && <button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button>}</div>
     <div className="metric-strip role-metrics">{metrics.map(([label, value, target]) => <button key={label} onClick={() => onPage(target as Page)}><span>{label}</span><strong>{value}</strong></button>)}</div>
-    <section className="panel role-workspace"><div className="panel-heading"><div><h2>{role === 'Patient' ? 'Your next steps' : 'Work areas'}</h2><p>Open a workspace to continue</p></div><span className="status status-on-shift"><i />{role}</span></div><div className="role-action-grid">{actions.map((item, index) => <button className="role-action" key={item} onClick={() => onPage(item)}><span className={`role-action-icon tone-${index % 4}`}>{item === 'Appointments' ? <CalendarDays size={18} /> : item === 'Electronic medical records' ? <ClipboardList size={18} /> : item === 'Admissions' ? <DoorOpen size={18} /> : item === 'Laboratory' ? <FlaskConical size={18} /> : item === 'Pharmacy' ? <Pill size={18} /> : item === 'Billing' ? <DollarSign size={18} /> : item === 'Bed management' ? <BedDouble size={18} /> : <UsersRound size={18} />}</span><strong>{item}</strong><span>Open workspace <ArrowRight size={14} /></span></button>)}</div></section>
-    <section className="panel role-queue"><div className="panel-heading"><div><h2>{role === 'System Administrator' ? 'Dashboard profile access' : role === 'Patient' ? 'Your upcoming appointments' : role === 'Laboratory Technician' ? 'Tests awaiting processing' : role === 'Pharmacist' ? 'Stock needing attention' : role === 'Accountant' ? 'Invoices requiring follow-up' : role === 'Nurse' ? 'Current admissions' : 'Today’s appointments'}</h2><p>Current records from the shared hospital system</p></div></div>
-      {role === 'System Administrator' ? <SimpleQueue rows={Object.entries(rolePages).map(([name, pages]) => [name, `${pages.length} workspaces`, 'Preview'])} empty="No role profiles configured." />
+          <section className="panel role-workspace"><div className="panel-heading"><div><h2>Work areas</h2><p>Open a workspace to continue</p></div><span className="status status-on-shift"><i />{role}</span></div><div className="role-action-grid">{actions.map((item, index) => <button className="role-action" key={item} onClick={() => onPage(item)}><span className={`role-action-icon tone-${index % 4}`}>{item === 'Appointments' ? <CalendarDays size={18} /> : item === 'Electronic medical records' ? <ClipboardList size={18} /> : item === 'Admissions' ? <DoorOpen size={18} /> : item === 'Laboratory' ? <FlaskConical size={18} /> : item === 'Pharmacy' ? <Pill size={18} /> : item === 'Billing' ? <DollarSign size={18} /> : item === 'Bed management' ? <BedDouble size={18} /> : <UsersRound size={18} />}</span><strong>{item}</strong><span>Open workspace <ArrowRight size={14} /></span></button>)}</div></section>
+          <section className="panel role-queue"><div className="panel-heading"><div><h2>{role === 'System Administrator' ? 'Assigned role capabilities' : role === 'Laboratory Technician' ? 'Tests awaiting processing' : role === 'Pharmacist' ? 'Stock needing attention' : role === 'Accountant' ? 'Invoices requiring follow-up' : role === 'Nurse' ? 'Current admissions' : 'Today’s appointments'}</h2><p>Current records from your facility</p></div></div>
+            {role === 'System Administrator' ? <SimpleQueue rows={Object.entries(rolePages).map(([name, pages]) => [name, `${pages.length} workspaces`, 'Configured'])} empty="No role profiles configured." />
         : role === 'Laboratory Technician' ? <SimpleQueue rows={labs.filter(item => item.result_status !== 'reviewed').slice(0, 5).map(item => [people.find(person => person.apiId === item.patient_id)?.name || 'Patient', item.test_name, item.result_status])} empty="No lab tests need action." />
         : role === 'Pharmacist' ? <SimpleQueue rows={medications.filter(item => item.quantity <= item.reorder_level).slice(0, 5).map(item => [item.name, `${item.quantity} units`, 'Reorder'])} empty="All listed medicines are above reorder level." />
           : role === 'Accountant' ? <SimpleQueue rows={invoices.filter(item => item.status !== 'paid').slice(0, 5).map(item => [item.invoice_number, item.description, `$${(item.total - item.amount_paid).toFixed(2)} due`])} empty="No outstanding invoices." />
             : role === 'Nurse' ? <SimpleQueue rows={admissions.filter(item => item.status === 'admitted').slice(0, 5).map(item => [people.find(person => person.apiId === item.patient_id)?.name || 'Patient', item.reason || 'Inpatient care', item.admission_date])} empty="No current admissions." />
-              : <SimpleQueue rows={ownAppointments.slice(0, 5).map(item => [item.name, item.detail, `${item.time} · ${item.status}`])} empty="No appointments scheduled in this view." />}</section>
+              : <SimpleQueue rows={appointments.slice(0, 5).map(item => [item.name, item.detail, `${item.time} · ${item.status}`])} empty="No appointments scheduled in this view." />}</section>
   </div>
 }
 
@@ -288,9 +399,9 @@ function SimpleQueue({ rows, empty }: { rows: string[][]; empty: string }) {
 function AdministrationPage({ staff, live }: { staff: ApiStaff[]; live: boolean }) {
   const roles = Object.entries(rolePages) as [UserRole, Page[]][]
   return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> SYSTEM CONTROLS</div><h1>Administration</h1><p className="page-subtitle">Review workspace profiles, staff records, and system readiness.</p></div><span className={`status ${live ? 'status-on-shift' : 'status-pending'}`}><i />{live ? 'API connected' : 'API unavailable'}</span></div>
-    <div className="metric-strip"><div><span>Role profiles</span><strong>{roles.length}</strong></div><div><span>Staff records</span><strong>{staff.length}</strong></div><div><span>Authentication</span><strong className="warning-value">Not enabled</strong></div><div><span>Audit trail</span><strong className="warning-value">Not enabled</strong></div></div>
-    <div className="admin-notice"><ShieldCheck size={18} /><div><strong>Role profiles are workspace previews</strong><p>Role selection changes navigation, but it does not authenticate a user or enforce permissions on the API.</p></div></div>
-    <div className="panel directory-panel admin-panel"><div className="panel-heading"><div><h2>Role and workspace map</h2><p>These profiles control workspace navigation.</p></div></div><div className="table-scroll"><table><thead><tr><th>ROLE</th><th>VISIBLE WORKSPACES</th><th>COUNT</th></tr></thead><tbody>{roles.map(([name, pages]) => <tr key={name}><td><strong>{name}</strong></td><td>{pages.filter(item => item !== 'Overview').join(' · ')}</td><td>{pages.length - 1}</td></tr>)}</tbody></table></div></div>
+    <div className="metric-strip"><div><span>Role profiles</span><strong>{roles.length}</strong></div><div><span>Staff records</span><strong>{staff.length}</strong></div><div><span>Authentication</span><strong>Enabled</strong></div><div><span>Audit trail</span><strong>Enabled</strong></div></div>
+    <div className="admin-notice"><ShieldCheck size={18} /><div><strong>Permissions are enforced by the API</strong><p>Accounts, facility memberships, role permissions, and audit events are checked server-side on every protected request.</p></div></div>
+    <div className="panel directory-panel admin-panel"><div className="panel-heading"><div><h2>Role and workspace map</h2><p>API-enforced access for this account’s facility.</p></div></div><div className="table-scroll"><table><thead><tr><th>ROLE</th><th>VISIBLE WORKSPACES</th><th>COUNT</th></tr></thead><tbody>{roles.map(([name, pages]) => <tr key={name}><td><strong>{name}</strong></td><td>{pages.filter(item => item !== 'Overview').join(' · ')}</td><td>{pages.length - 1}</td></tr>)}</tbody></table></div></div>
     <div className="panel directory-panel admin-panel"><div className="panel-heading"><div><h2>Staff directory</h2><p>Roster records do not include login accounts or credentials.</p></div></div><div className="table-scroll"><table><thead><tr><th>STAFF MEMBER</th><th>JOB ROLE</th><th>EMAIL</th><th>SHIFT</th></tr></thead><tbody>{staff.map(person => <tr key={person.id}><td><strong>{person.full_name}</strong></td><td>{person.role}</td><td>{person.email}</td><td><Status status={person.shift_status.replaceAll('_', ' ').replace(/\b\w/g, value => value.toUpperCase())} /></td></tr>)}</tbody></table>{live && staff.length === 0 && <div className="empty-state">No staff records have been added.</div>}</div></div>
   </div>
 }
@@ -328,7 +439,7 @@ function ClinicalRecordForm({ patients: people, clinician, onClose, onSave }: { 
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}><section className="modal clinical-modal"><div className="modal-heading"><span className="modal-icon"><ClipboardList size={19} /></span><button className="icon-button" aria-label="Close" onClick={onClose}><X size={17} /></button></div><h2>New clinical encounter</h2><p>Record the visit in the patient’s longitudinal chart.</p><form onSubmit={event => { event.preventDefault(); onSave({ patient_id: patient, clinician_name: clinician, diagnosis, clinical_notes: notes, allergies, blood_pressure: bloodPressure, temperature_c: temperature, heart_rate: heartRate, weight_kg: weight, treatment_plan: plan }) }}><label>Patient<select required value={patient} onChange={event => setPatient(event.target.value)}>{people.map(person => <option key={person.id} value={person.apiId || person.id}>{person.name} · {person.id}</option>)}</select></label><label>Diagnosis<input required value={diagnosis} onChange={event => setDiagnosis(event.target.value)} placeholder="e.g. Seasonal asthma" /></label><label>Clinical notes<textarea required value={notes} onChange={event => setNotes(event.target.value)} placeholder="Symptoms, exam findings, and assessment" /></label><label>Allergies<input value={allergies} onChange={event => setAllergies(event.target.value)} placeholder="List allergies or enter None known" /></label><div className="form-row"><label>Blood pressure<input value={bloodPressure} onChange={event => setBloodPressure(event.target.value)} placeholder="120/80" /></label><label>Temperature °C<input value={temperature} onChange={event => setTemperature(event.target.value)} placeholder="36.8" /></label></div><div className="form-row"><label>Heart rate bpm<input value={heartRate} onChange={event => setHeartRate(event.target.value)} placeholder="72" /></label><label>Weight kg<input value={weight} onChange={event => setWeight(event.target.value)} placeholder="68.4" /></label></div><label>Treatment plan<textarea value={plan} onChange={event => setPlan(event.target.value)} placeholder="Medication, advice, and follow-up" /></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button"><Check size={15} /> Save encounter</button></div></form></section></div>
 }
 
-function AdmissionsPage({ data, patients: people, beds, departments: depts, live, onUpdate, onBedsUpdate }: { data: ApiAdmission[]; patients: Patient[]; beds: ApiBed[]; departments: ApiDepartment[]; live: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiAdmission[]>>; onBedsUpdate: React.Dispatch<React.SetStateAction<ApiBed[]>> }) {
+function AdmissionsPage({ data, patients: people, beds, departments: depts, live, canManage, onUpdate, onBedsUpdate }: { data: ApiAdmission[]; patients: Patient[]; beds: ApiBed[]; departments: ApiDepartment[]; live: boolean; canManage: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiAdmission[]>>; onBedsUpdate: React.Dispatch<React.SetStateAction<ApiBed[]>> }) {
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState('')
   const admissions = data
@@ -354,9 +465,9 @@ function AdmissionsPage({ data, patients: people, beds, departments: depts, live
       setError('')
     } catch { setError('Could not discharge this admission.') }
   }
-  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> INPATIENT CARE</div><h1>Admissions</h1><p className="page-subtitle">Track inpatient stays, assign beds, and complete discharges.</p></div><button className="primary-button" onClick={() => setShowForm(true)}><Plus size={17} /> Admit patient</button></div><div className="metric-strip"><div><span>Current inpatients</span><strong>{active.length}</strong></div><div><span>Available beds</span><strong>{availableBeds.length}</strong></div><div><span>Admissions in view</span><strong>{admissions.length}</strong></div><div><span>Discharged</span><strong>{admissions.filter(item => item.status === 'discharged').length}</strong></div></div>{error && <div className="inline-error">{error}</div>}
-    <div className="panel directory-panel"><div className="panel-heading"><div><h2>Inpatient census</h2><p>Admission and discharge activity across wards</p></div><span className="bed-occupancy">{active.length} active</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>WARD / BED</th><th>ADMISSION DATE</th><th>REASON</th><th>STATUS</th><th>DISCHARGE DATE</th><th>ACTION</th></tr></thead><tbody>{admissions.map(admission => { const assigned = bed(admission.bed_id); return <tr key={admission.id}><td><strong>{name(admission.patient_id)}</strong></td><td>{assigned ? `${depts.find(dept => dept.id === assigned.department_id)?.name || 'Ward'} · ${assigned.label}` : 'Unassigned'}</td><td>{admission.admission_date}</td><td>{admission.reason || '—'}</td><td><Status status={admission.status} /></td><td>{admission.discharge_date || '—'}</td><td><button className="stock-button" disabled={admission.status !== 'admitted'} onClick={() => void discharge(admission)}>{admission.status === 'admitted' ? 'Discharge' : 'Completed'}</button></td></tr> })}</tbody></table>{admissions.length === 0 && <div className="empty-state">No admissions recorded yet.</div>}</div></div>
-    {showForm && <AdmissionForm patients={people} beds={availableBeds} onClose={() => setShowForm(false)} onSave={create} />}
+  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> INPATIENT CARE</div><h1>Admissions</h1><p className="page-subtitle">Track inpatient stays, assign beds, and complete discharges.</p></div>{canManage && <button className="primary-button" onClick={() => setShowForm(true)}><Plus size={17} /> Admit patient</button>}</div><div className="metric-strip"><div><span>Current inpatients</span><strong>{active.length}</strong></div><div><span>Available beds</span><strong>{availableBeds.length}</strong></div><div><span>Admissions in view</span><strong>{admissions.length}</strong></div><div><span>Discharged</span><strong>{admissions.filter(item => item.status === 'discharged').length}</strong></div></div>{error && <div className="inline-error">{error}</div>}
+    <div className="panel directory-panel"><div className="panel-heading"><div><h2>Inpatient census</h2><p>Admission and discharge activity across wards</p></div><span className="bed-occupancy">{active.length} active</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>WARD / BED</th><th>ADMISSION DATE</th><th>REASON</th><th>STATUS</th><th>DISCHARGE DATE</th>{canManage && <th>ACTION</th>}</tr></thead><tbody>{admissions.map(admission => { const assigned = bed(admission.bed_id); return <tr key={admission.id}><td><strong>{name(admission.patient_id)}</strong></td><td>{assigned ? `${depts.find(dept => dept.id === assigned.department_id)?.name || 'Ward'} · ${assigned.label}` : 'Unassigned'}</td><td>{admission.admission_date}</td><td>{admission.reason || '—'}</td><td><Status status={admission.status} /></td><td>{admission.discharge_date || '—'}</td>{canManage && <td><button className="stock-button" disabled={admission.status !== 'admitted'} onClick={() => void discharge(admission)}>{admission.status === 'admitted' ? 'Discharge' : 'Completed'}</button></td>}</tr> })}</tbody></table>{admissions.length === 0 && <div className="empty-state">No admissions recorded yet.</div>}</div></div>
+    {showForm && canManage && <AdmissionForm patients={people} beds={availableBeds} onClose={() => setShowForm(false)} onSave={create} />}
   </div>
 }
 
@@ -377,14 +488,14 @@ function Status({ status }: { status: string }) {
   return <span className={`status status-${cls}`}><i />{status}</span>
 }
 
-function PatientsPage({ items, onCreate, summary }: { items: Patient[]; onCreate: () => void; summary: ApiSummary | null }) {
-  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> PATIENT DIRECTORY</div><h1>Patients</h1><p className="page-subtitle">Manage patient records and coordinate care.</p></div><button className="primary-button" onClick={onCreate}><Plus size={17} /> Register patient</button></div><div className="metric-strip"><div><span>Total registered</span><strong>{summary?.patient_count.toLocaleString() ?? '0'}</strong></div><div><span>Appointments today</span><strong>{summary?.appointments_today ?? 0}</strong></div><div><span>In current view</span><strong>{items.length}</strong></div><div><span>New this month</span><strong>0</strong></div></div><div className="panel directory-panel"><div className="panel-heading"><div><h2>All patients</h2><p>Search by name, patient ID or department</p></div><button className="secondary-button" onClick={() => window.print()}><ArrowDownRight size={16} /> Export list</button></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>PATIENT ID</th><th>PHONE</th><th>EMERGENCY CONTACT</th><th>DEPARTMENT</th><th>ATTENDING DOCTOR</th><th>STATUS</th><th>LAST VISIT</th></tr></thead><tbody>{items.map(p => <tr key={p.id}><td><div className="patient-name"><Avatar initials={p.initials} color={p.color} /><strong>{p.name}</strong></div></td><td>{p.id}</td><td>{p.phone || '—'}</td><td>{p.emergencyContactName ? `${p.emergencyContactName}${p.emergencyContactPhone ? ` · ${p.emergencyContactPhone}` : ''}` : '—'}</td><td>{p.department}</td><td>{p.doctor}</td><td><Status status={p.status} /></td><td className="time-cell">{p.time ? `Today, ${p.time}` : '—'}</td></tr>)}</tbody></table>{items.length === 0 && <div className="empty-state">No patients match your search.</div>}</div><div className="table-foot"><span>Showing <strong>{items.length}</strong> patient records</span><div><button disabled>Previous</button><button className="page-number">1</button><button>2</button><button>3</button><button>Next</button></div></div></div></div>
+function PatientsPage({ items, canCreate, onCreate, summary }: { items: Patient[]; canCreate: boolean; onCreate: () => void; summary: ApiSummary | null }) {
+  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> PATIENT DIRECTORY</div><h1>Patients</h1><p className="page-subtitle">Manage patient records and coordinate care.</p></div>{canCreate && <button className="primary-button" onClick={onCreate}><Plus size={17} /> Register patient</button>}</div><div className="metric-strip"><div><span>Total registered</span><strong>{summary?.patient_count.toLocaleString() ?? '0'}</strong></div><div><span>Appointments today</span><strong>{summary?.appointments_today ?? 0}</strong></div><div><span>In current view</span><strong>{items.length}</strong></div><div><span>New this month</span><strong>0</strong></div></div><div className="panel directory-panel"><div className="panel-heading"><div><h2>All patients</h2><p>Search by name, patient ID or department</p></div><button className="secondary-button" onClick={() => window.print()}><ArrowDownRight size={16} /> Export list</button></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>PATIENT ID</th><th>PHONE</th><th>EMERGENCY CONTACT</th><th>DEPARTMENT</th><th>ATTENDING DOCTOR</th><th>STATUS</th><th>LAST VISIT</th></tr></thead><tbody>{items.map(p => <tr key={p.id}><td><div className="patient-name"><Avatar initials={p.initials} color={p.color} /><strong>{p.name}</strong></div></td><td>{p.id}</td><td>{p.phone || '—'}</td><td>{p.emergencyContactName ? `${p.emergencyContactName}${p.emergencyContactPhone ? ` · ${p.emergencyContactPhone}` : ''}` : '—'}</td><td>{p.department}</td><td>{p.doctor}</td><td><Status status={p.status} /></td><td className="time-cell">{p.time ? `Today, ${p.time}` : '—'}</td></tr>)}</tbody></table>{items.length === 0 && <div className="empty-state">No patients match your search.</div>}</div><div className="table-foot"><span>Showing <strong>{items.length}</strong> patient records</span><div><button disabled>Previous</button><button className="page-number">1</button><button>2</button><button>3</button><button>Next</button></div></div></div></div>
 }
 
-function AppointmentsPage({ items, date, onDate, onCreate, onStatus }: { items: Appointment[]; date: string; onDate: (date: string) => void; onCreate: () => void; onStatus: (a: Appointment, status: string) => void }) {
+function AppointmentsPage({ items, date, onDate, canCreate, onCreate, onStatus }: { items: Appointment[]; date: string; onDate: (date: string) => void; canCreate: boolean; onCreate: () => void; onStatus: (a: Appointment, status: string) => void }) {
   const completed = items.filter(a => a.status.toLowerCase() === 'completed').length
   const selectedDay = new Date(`${date}T12:00:00`)
-  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> SCHEDULE & COORDINATION</div><h1>Appointments</h1><p className="page-subtitle">Keep care moving on schedule across hospital departments.</p></div><button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button></div><div className="schedule-toolbar"><div className="schedule-date"><button aria-label="Previous day" onClick={() => { const d = new Date(`${date}T12:00:00`); d.setDate(d.getDate() - 1); onDate(todayInput(d)) }}><ArrowRight className="flip-icon" size={16} /></button><strong>{todayLabel(selectedDay)}</strong><button aria-label="Next day" onClick={() => { const d = new Date(`${date}T12:00:00`); d.setDate(d.getDate() + 1); onDate(todayInput(d)) }}><ArrowRight size={16} /></button><input className="schedule-date-input" type="date" value={date} onChange={e => onDate(e.target.value)} aria-label="Select schedule date" /></div><div className="schedule-modes"><button className="selected">Day</button><button disabled>Week</button><button disabled>Month</button></div></div><div className="schedule-layout"><div className="panel schedule-board"><div className="schedule-summary"><span><i className="legend-blue" /> Scheduled <strong>{items.length}</strong></span><span><i className="schedule-green" /> Completed <strong>{completed}</strong></span><span><i className="schedule-orange" /> Waiting <strong>{items.length - completed}</strong></span></div>{items.map((a, i) => <div className="schedule-item" key={a.apiId || `${a.name}-${a.time}`}><div className="schedule-hour">{a.time}<small>local</small></div><div className={`schedule-event event-${i % 4}`}><Avatar initials={a.initials} color={a.color} small /><div><strong>{a.name}</strong><span>{a.detail}</span></div><select className="status-select" value={a.status.toLowerCase().replaceAll(' ', '_')} onChange={e => onStatus(a, e.target.value.replaceAll('_', ' '))}><option value="confirmed">Confirmed</option><option value="checked_in">Checked in</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div></div>)}{items.length === 0 && <div className="empty-state">No appointments match your search.</div>}</div><div className="panel day-summary"><h2>Selected day</h2><p>{todayLabel(selectedDay, { weekday: 'long', month: 'short', day: 'numeric' })}</p><div className="summary-number"><strong>{items.length}</strong><span>appointments scheduled</span></div><div className="summary-progress"><span style={{ width: `${items.length ? completed / items.length * 100 : 0}%` }} /></div><div className="summary-split"><span>Completed <strong>{completed}</strong></span><span>Remaining <strong>{items.length - completed}</strong></span></div><div className="summary-note"><Clock3 size={16} /><span>Schedule updates are saved to the hospital record.</span></div><button className="secondary-button full-button" onClick={onCreate}>Add appointment</button></div></div></div>
+  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> SCHEDULE & COORDINATION</div><h1>Appointments</h1><p className="page-subtitle">Keep care moving on schedule across hospital departments.</p></div>{canCreate && <button className="primary-button" onClick={onCreate}><Plus size={17} /> New appointment</button>}</div><div className="schedule-toolbar"><div className="schedule-date"><button aria-label="Previous day" onClick={() => { const d = new Date(`${date}T12:00:00`); d.setDate(d.getDate() - 1); onDate(todayInput(d)) }}><ArrowRight className="flip-icon" size={16} /></button><strong>{todayLabel(selectedDay)}</strong><button aria-label="Next day" onClick={() => { const d = new Date(`${date}T12:00:00`); d.setDate(d.getDate() + 1); onDate(todayInput(d)) }}><ArrowRight size={16} /></button><input className="schedule-date-input" type="date" value={date} onChange={e => onDate(e.target.value)} aria-label="Select schedule date" /></div><div className="schedule-modes"><button className="selected">Day</button><button disabled>Week</button><button disabled>Month</button></div></div><div className="schedule-layout"><div className="panel schedule-board"><div className="schedule-summary"><span><i className="legend-blue" /> Scheduled <strong>{items.length}</strong></span><span><i className="schedule-green" /> Completed <strong>{completed}</strong></span><span><i className="schedule-orange" /> Waiting <strong>{items.length - completed}</strong></span></div>{items.map((a, i) => <div className="schedule-item" key={a.apiId || `${a.name}-${a.time}`}><div className="schedule-hour">{a.time}<small>local</small></div><div className={`schedule-event event-${i % 4}`}><Avatar initials={a.initials} color={a.color} small /><div><strong>{a.name}</strong><span>{a.detail}</span></div><select className="status-select" value={a.status.toLowerCase().replaceAll(' ', '_')} onChange={e => onStatus(a, e.target.value.replaceAll('_', ' '))}><option value="confirmed">Confirmed</option><option value="checked_in">Checked in</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div></div>)}{items.length === 0 && <div className="empty-state">No appointments match your search.</div>}</div><div className="panel day-summary"><h2>Selected day</h2><p>{todayLabel(selectedDay, { weekday: 'long', month: 'short', day: 'numeric' })}</p><div className="summary-number"><strong>{items.length}</strong><span>appointments scheduled</span></div><div className="summary-progress"><span style={{ width: `${items.length ? completed / items.length * 100 : 0}%` }} /></div><div className="summary-split"><span>Completed <strong>{completed}</strong></span><span>Remaining <strong>{items.length - completed}</strong></span></div><div className="summary-note"><Clock3 size={16} /><span>Schedule updates are saved to the hospital record.</span></div>{canCreate && <button className="secondary-button full-button" onClick={onCreate}>Add appointment</button>}</div></div></div>
 }
 
 
@@ -431,7 +542,7 @@ function LiveStaffPage({ data, departments: depts, live, onUpdate }: { data: Api
   return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> PEOPLE & OPERATIONS</div><h1>Staff</h1><p className="page-subtitle">Staffing overview for the hospital campus. Update shift status from the roster.</p></div><button className="secondary-button" onClick={() => window.print()}><ArrowDownRight size={16} /> Export roster</button></div><div className="metric-strip"><div><span>Staff on roster</span><strong>{data.length}</strong></div><div><span>On shift</span><strong>{onShift}</strong></div><div><span>Departments</span><strong>{depts.length}</strong></div><div><span>Open shifts</span><strong className="warning-value">06</strong></div></div><div className="panel directory-panel"><div className="panel-heading"><div><h2>Today’s staff</h2><p>{todayLabel(new Date(), { weekday: 'long', month: 'short', day: 'numeric' })} · hospital campus</p></div><span className="status status-on-shift"><i/>Shift roster</span></div><div className="table-scroll"><table><thead><tr><th>TEAM MEMBER</th><th>ROLE & DEPARTMENT</th><th>EMAIL</th><th>STATUS</th></tr></thead><tbody>{people.map((p, i) => <tr key={p.id}><td><div className="patient-name"><Avatar initials={p.full_name.split(/\s+/).slice(-2).map(x => x[0]).join('').toUpperCase()} color={colors[i % colors.length]} /><strong>{p.full_name}</strong></div></td><td>{p.role} · {depts.find(d => d.id === p.department_id)?.name || 'Clinical team'}</td><td>{p.email}</td><td><select className="status-select" value={p.shift_status} onChange={event => void setShift(p, event.target.value)}><option value="on_shift">On shift</option><option value="on_break">On break</option><option value="off_shift">Off shift</option></select></td></tr>)}</tbody></table>{live && people.length === 0 && <div className="empty-state">No staff records have been added.</div>}</div><div className="table-foot"><span>Showing <strong>{people.length}</strong> staff records</span><span>Campus: <strong>Central</strong></span></div></div></div>
 }
 
-function LivePharmacyPage({ data, prescriptions, patients, live, onUpdate, onCreate }: { data: ApiMedication[]; prescriptions: ApiPrescription[]; patients: Patient[]; live: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiMedication[]>>; onCreate: () => void }) {
+function LivePharmacyPage({ data, prescriptions, patients, live, canRestock, canPrescribe, onUpdate, onCreate }: { data: ApiMedication[]; prescriptions: ApiPrescription[]; patients: Patient[]; live: boolean; canRestock: boolean; canPrescribe: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiMedication[]>>; onCreate: () => void }) {
   const [restockItem, setRestockItem] = useState<ApiMedication | null>(null)
   const [error, setError] = useState('')
   const inventory = data
@@ -441,7 +552,7 @@ function LivePharmacyPage({ data, prescriptions, patients, live, onUpdate, onCre
   const restock = async (item: ApiMedication, change: number, supplier: string, expiryDate: string) => { try { if (!live) throw new Error('Hospital API is unavailable'); const updated = await apiRequest<ApiMedication>(`/api/pharmacy/${item.id}/stock`, { method: 'PATCH', body: JSON.stringify({ change, supplier_name: supplier, expiry_date: expiryDate }) }); onUpdate(curr => curr.map(x => x.id === updated.id ? updated : x)); setRestockItem(null); setError('') } catch { setError('Could not update stock. Check the quantity, supplier, and expiry date.') } }
   const patientName = (id: string) => patients.find(p => p.apiId === id || p.id === id)?.name || 'Patient record'
   const medicationName = (id: string) => inventory.find(m => m.id === id)?.name || 'Medication'
-  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> MEDICATION & INVENTORY</div><h1>Pharmacy</h1><p className="page-subtitle">Manage medicine stock, suppliers, expiry dates, and prescriptions.</p></div><button className="primary-button" onClick={onCreate}><Plus size={16} /> New prescription</button></div><div className="metric-strip"><div><span>Listed medications</span><strong>{inventory.length}</strong></div><div><span>Low stock items</span><strong className="warning-value">{low}</strong></div><div><span>Expiring within 90 days</span><strong className="warning-value">{expiring}</strong></div><div><span>Active prescriptions</span><strong>{activeRx.filter(p => p.status === 'active').length}</strong></div></div>{error && <div className="inline-error">{error}</div>}<div className="panel directory-panel"><div className="panel-heading"><div><h2>Medication inventory</h2><p>Record stock changes with the supplier and the expiry date.</p></div><button className="secondary-button" onClick={() => window.print()}><ArrowDownRight size={16} /> Export stock</button></div><div className="table-scroll"><table><thead><tr><th>MEDICATION</th><th>CATEGORY</th><th>IN STOCK</th><th>REORDER AT</th><th>SUPPLIER</th><th>EXPIRY</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody>{inventory.map((m, i) => { const expired = !!m.expiry_date && new Date(m.expiry_date).getTime() < Date.now(); return <tr key={m.id}><td><div className="patient-name"><Avatar initials={m.name.split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color={['mint', 'blue', 'amber', 'rose', 'lilac'][i % 5]} /><span><strong>{m.name}</strong><small>{m.strength}</small></span></div></td><td>{m.category}</td><td><strong>{m.quantity}</strong> units</td><td>{m.reorder_level}</td><td>{m.supplier_name || '—'}</td><td>{m.expiry_date || '—'}</td><td><Status status={expired ? 'Expired' : m.quantity <= m.reorder_level ? 'Low stock' : 'Healthy'} /></td><td><button className="stock-button" onClick={() => setRestockItem(m)}>Update stock</button></td></tr> })}</tbody></table></div></div><div className="panel directory-panel secondary-module"><div className="panel-heading"><div><h2>Recent prescriptions</h2><p>Patient orders linked to the pharmacy inventory.</p></div><span className="status status-on-shift"><i/>Prescription queue</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>MEDICATION</th><th>DOSAGE</th><th>PRESCRIBED BY</th><th>QUANTITY</th><th>STATUS</th></tr></thead><tbody>{activeRx.map(rx => <tr key={rx.id}><td>{patientName(rx.patient_id)}</td><td>{medicationName(rx.medication_id)}</td><td>{rx.dosage}</td><td>{rx.prescribed_by}</td><td>{rx.quantity}</td><td><Status status={rx.status.replace(/\b\w/g, x => x.toUpperCase())} /></td></tr>)}</tbody></table></div></div>{restockItem && <RestockForm item={restockItem} onClose={() => setRestockItem(null)} onSave={(change, supplier, expiryDate) => restock(restockItem, change, supplier, expiryDate)} />}</div>
+  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> MEDICATION & INVENTORY</div><h1>Pharmacy</h1><p className="page-subtitle">Manage medicine stock, suppliers, expiry dates, and prescriptions.</p></div>{canPrescribe && <button className="primary-button" onClick={onCreate}><Plus size={16} /> New prescription</button>}</div><div className="metric-strip"><div><span>Listed medications</span><strong>{inventory.length}</strong></div><div><span>Low stock items</span><strong className="warning-value">{low}</strong></div><div><span>Expiring within 90 days</span><strong className="warning-value">{expiring}</strong></div><div><span>Active prescriptions</span><strong>{activeRx.filter(p => p.status === 'active').length}</strong></div></div>{error && <div className="inline-error">{error}</div>}<div className="panel directory-panel"><div className="panel-heading"><div><h2>Medication inventory</h2><p>Record stock changes with the supplier and the expiry date.</p></div><button className="secondary-button" onClick={() => window.print()}><ArrowDownRight size={16} /> Export stock</button></div><div className="table-scroll"><table><thead><tr><th>MEDICATION</th><th>CATEGORY</th><th>IN STOCK</th><th>REORDER AT</th><th>SUPPLIER</th><th>EXPIRY</th><th>STATUS</th>{canRestock && <th>ACTION</th>}</tr></thead><tbody>{inventory.map((m, i) => { const expired = !!m.expiry_date && new Date(m.expiry_date).getTime() < Date.now(); return <tr key={m.id}><td><div className="patient-name"><Avatar initials={m.name.split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color={['mint', 'blue', 'amber', 'rose', 'lilac'][i % 5]} /><span><strong>{m.name}</strong><small>{m.strength}</small></span></div></td><td>{m.category}</td><td><strong>{m.quantity}</strong> units</td><td>{m.reorder_level}</td><td>{m.supplier_name || '—'}</td><td>{m.expiry_date || '—'}</td><td><Status status={expired ? 'Expired' : m.quantity <= m.reorder_level ? 'Low stock' : 'Healthy'} /></td>{canRestock && <td><button className="stock-button" onClick={() => setRestockItem(m)}>Update stock</button></td>}</tr> })}</tbody></table></div></div><div className="panel directory-panel secondary-module"><div className="panel-heading"><div><h2>Recent prescriptions</h2><p>Patient orders linked to the pharmacy inventory.</p></div><span className="status status-on-shift"><i/>Prescription queue</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>MEDICATION</th><th>DOSAGE</th><th>PRESCRIBED BY</th><th>QUANTITY</th><th>STATUS</th></tr></thead><tbody>{activeRx.map(rx => <tr key={rx.id}><td>{patientName(rx.patient_id)}</td><td>{medicationName(rx.medication_id)}</td><td>{rx.dosage}</td><td>{rx.prescribed_by}</td><td>{rx.quantity}</td><td><Status status={rx.status.replace(/\b\w/g, x => x.toUpperCase())} /></td></tr>)}</tbody></table></div></div>{restockItem && canRestock && <RestockForm item={restockItem} onClose={() => setRestockItem(null)} onSave={(change, supplier, expiryDate) => restock(restockItem, change, supplier, expiryDate)} />}</div>
 }
 
 function RestockForm({ item, onClose, onSave }: { item: ApiMedication; onClose: () => void; onSave: (change: number, supplier: string, expiryDate: string) => void }) {
@@ -450,14 +561,14 @@ function RestockForm({ item, onClose, onSave }: { item: ApiMedication; onClose: 
   const [expiryDate, setExpiryDate] = useState(item.expiry_date || '')
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}><section className="modal"><div className="modal-heading"><span className="modal-icon"><Pill size={19} /></span><button className="icon-button" aria-label="Close" onClick={onClose}><X size={17} /></button></div><h2>Update medication stock</h2><p>{item.name} · current stock {item.quantity}</p><form onSubmit={event => { event.preventDefault(); onSave(Number(change), supplier.trim(), expiryDate) }}><label>Quantity to add<input required type="number" min="1" max="100000" value={change} onChange={event => setChange(event.target.value)} /></label><label>Supplier<input required value={supplier} onChange={event => setSupplier(event.target.value)} placeholder="Supplier name" /></label><label>Expiry date<input required type="date" value={expiryDate} onChange={event => setExpiryDate(event.target.value)} /></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button"><Plus size={15} /> Add stock</button></div></form></section></div>
 }
-function LaboratoryPage({ data, patients: people, live, onUpdate }: { data: ApiLab[]; patients: Patient[]; live: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiLab[]>> }) {
+function LaboratoryPage({ data, patients: people, live, canRequest, onUpdate }: { data: ApiLab[]; patients: Patient[]; live: boolean; canRequest: boolean; onUpdate: React.Dispatch<React.SetStateAction<ApiLab[]>> }) {
   const [showRequest, setShowRequest] = useState(false)
   const [error, setError] = useState('')
   const rows = data
   const changeStatus = async (item: ApiLab) => { const next = item.result_status === 'pending' ? 'ready' : 'reviewed'; try { if (!live) throw new Error('Hospital API is unavailable'); const updated = await apiRequest<ApiLab>(`/api/lab-results/${item.id}`, { method: 'PATCH', body: JSON.stringify({ result_status: next }) }); onUpdate(curr => curr.map(x => x.id === item.id ? updated : x)) } catch { /* Keep the last confirmed result state. */ } }
   const patientName = (id: string) => people.find(p => p.apiId === id || p.id === id)?.name || 'Patient record'
   const requestTest = async (patientId: string, testName: string) => { try { if (!live) throw new Error('Hospital API is unavailable'); const saved = await apiRequest<ApiLab>('/api/lab-results', { method: 'POST', body: JSON.stringify({ patient_id: patientId, test_name: testName }) }); onUpdate(curr => [saved, ...curr]); setShowRequest(false); setError('') } catch { setError('Could not add this test request. Check the patient and test name.') } }
-  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> DIAGNOSTICS & RESULTS</div><h1>Laboratory</h1><p className="page-subtitle">Request tests, track specimens, and review patient results.</p></div><button className="primary-button" onClick={() => setShowRequest(true)}><Plus size={16} /> Request test</button></div><div className="metric-strip"><div><span>Results in queue</span><strong>{rows.filter(x => x.result_status === 'pending').length}</strong></div><div><span>Ready to review</span><strong>{rows.filter(x => x.result_status === 'ready').length}</strong></div><div><span>Reviewed today</span><strong>{rows.filter(x => x.result_status === 'reviewed').length}</strong></div><div><span>Department</span><strong>Laboratory</strong></div></div>{error && <div className="inline-error">{error}</div>}<div className="panel directory-panel"><div className="panel-heading"><div><h2>Recent lab results</h2><p>Patient-linked requests and results from the shared laboratory queue</p></div><span className="status status-ready"><i/>Queue active</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>TEST</th><th>COLLECTED</th><th>RESULT STATUS</th><th>ACTION</th></tr></thead><tbody>{rows.map((lab, i) => <tr key={lab.id}><td><div className="patient-name"><Avatar initials={patientName(lab.patient_id).split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color={['lilac', 'peach', 'mint'][i % 3]} /><strong>{patientName(lab.patient_id)}</strong></div></td><td>{lab.test_name}</td><td>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(lab.collected_at))}</td><td><Status status={lab.result_status.replace(/\b\w/g, x => x.toUpperCase())} /></td><td><button className="stock-button" disabled={lab.result_status === 'reviewed'} onClick={() => void changeStatus(lab)}>{lab.result_status === 'pending' ? 'Mark ready' : lab.result_status === 'ready' ? 'Review result' : 'Reviewed'}</button></td></tr>)}</tbody></table></div></div>{showRequest && <LabRequestForm patients={people} onClose={() => setShowRequest(false)} onSave={requestTest} />}</div>
+  return <div className="page-content subpage"><div className="welcome-row"><div><div className="eyebrow"><span className="eyebrow-line" /> DIAGNOSTICS & RESULTS</div><h1>Laboratory</h1><p className="page-subtitle">Request tests, track specimens, and review patient results.</p></div>{canRequest && <button className="primary-button" onClick={() => setShowRequest(true)}><Plus size={16} /> Request test</button>}</div><div className="metric-strip"><div><span>Results in queue</span><strong>{rows.filter(x => x.result_status === 'pending').length}</strong></div><div><span>Ready to review</span><strong>{rows.filter(x => x.result_status === 'ready').length}</strong></div><div><span>Reviewed today</span><strong>{rows.filter(x => x.result_status === 'reviewed').length}</strong></div><div><span>Department</span><strong>Laboratory</strong></div></div>{error && <div className="inline-error">{error}</div>}<div className="panel directory-panel"><div className="panel-heading"><div><h2>Recent lab results</h2><p>Patient-linked requests and results from the shared laboratory queue</p></div><span className="status status-ready"><i/>Queue active</span></div><div className="table-scroll"><table><thead><tr><th>PATIENT</th><th>TEST</th><th>COLLECTED</th><th>RESULT STATUS</th><th>ACTION</th></tr></thead><tbody>{rows.map((lab, i) => <tr key={lab.id}><td><div className="patient-name"><Avatar initials={patientName(lab.patient_id).split(/\s+/).map(x => x[0]).slice(0, 2).join('').toUpperCase()} color={['lilac', 'peach', 'mint'][i % 3]} /><strong>{patientName(lab.patient_id)}</strong></div></td><td>{lab.test_name}</td><td>{new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(lab.collected_at))}</td><td><Status status={lab.result_status.replace(/\b\w/g, x => x.toUpperCase())} /></td><td><button className="stock-button" disabled={lab.result_status === 'reviewed'} onClick={() => void changeStatus(lab)}>{lab.result_status === 'pending' ? 'Mark ready' : lab.result_status === 'ready' ? 'Review result' : 'Reviewed'}</button></td></tr>)}</tbody></table></div></div>{showRequest && canRequest && <LabRequestForm patients={people} onClose={() => setShowRequest(false)} onSave={requestTest} />}</div>
 }
 
 function LabRequestForm({ patients: people, onClose, onSave }: { patients: Patient[]; onClose: () => void; onSave: (patientId: string, testName: string) => void }) {

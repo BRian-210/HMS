@@ -6,34 +6,40 @@ northstar-hospital-management-system/
 ├── PROJECT_STRUCTURE.md
 ├── .env.example
 ├── docker-compose.yml
-├── web/                              # One responsive hospital system interface
+├── web/                              # Responsive authenticated hospital interface
 │   ├── Dockerfile
 │   ├── index.html
 │   ├── package.json
 │   ├── tsconfig.json
 │   ├── vite.config.ts
 │   └── src/
-        │       ├── App.tsx                   # Role workspaces and hospital workflow screens
+│       ├── App.tsx                   # Authenticated workspaces and workflows
 │       ├── main.tsx                  # React application entry point
 │       ├── styles.css                # Shared responsive design system
 │       └── vite-env.d.ts
 └── services/
-    └── api/                          # Shared hospital API and data service
+    └── api/                           # Shared hospital API and data service
         ├── Dockerfile
         ├── requirements.txt
+        ├── alembic.ini
+        ├── migrations/                # Versioned schema and tenant migrations
         └── app/
             ├── __init__.py
-            ├── main.py               # FastAPI routes and local demo-data setup
-            ├── database.py           # PostgreSQL engine and sessions
-            ├── models.py             # SQLAlchemy hospital data entities
-            ├── schemas.py            # API request and response models
-            └── worker.py             # Celery tasks via Redis
+            ├── main.py                # REST endpoints and authentication routes
+            ├── database.py            # PostgreSQL pool and facility-scoped sessions
+            ├── security.py            # Session auth, role checks, access audit
+            ├── manage_users.py        # Interactive account provisioning
+            ├── models.py              # Facility-owned hospital data model
+            ├── schemas.py              # API request and response models
+            └── worker.py              # Celery tasks via Redis
 ```
 
 ## System boundaries
 
-- `web/` is the single user interface for administration and hospital operations.
-- `services/api/` is the shared source of truth for patient, appointment, clinical record, admission, staff, department, pharmacy, lab, bed, prescription, and invoice records.
-- `docker-compose.yml` runs the web interface, API, PostgreSQL, Redis, and background worker together.
+- `web/` is the user interface for authenticated hospital staff.
+- `services/api/` is the source of truth for facility-owned patient, appointment, clinical, admission, staff, pharmacy, laboratory, bed, prescription, and billing data.
+- Alembic migrations run in a dedicated Compose service before the API starts.
+- Hospital records use a shared PostgreSQL database with `facility_id` scoping and composite facility foreign keys. Account, membership, and session records are separate from tenant-owned data.
+- The UI reads the signed-in user's facility and role from the API. Server-side role enforcement is authoritative; frontend navigation only reflects those permissions.
 
-The current API keeps its route handlers in `app/main.py`. As the system grows, those handlers can be split into `app/api/routes/` modules by domain while keeping the same shared database and web interface.
+The current API keeps its route handlers in `app/main.py`. As the system grows, those handlers can be split into domain modules while keeping the same database and web interface.

@@ -9,3 +9,5 @@ services/api/venv/
 services/api/**/__pycache__/
 *.py[cod]
 *.tsbuildinfo
+.env
+.env.*

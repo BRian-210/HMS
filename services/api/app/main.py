@@ -1,49 +1,124 @@
-import os
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from decimal import Decimal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .database import SessionLocal, engine, get_session
-from .models import Admission, Appointment, Base, Bed, ClinicalRecord, Department, InsuranceClaim, Invoice, InvoicePayment, LabResult, Medication, Patient, Prescription, StaffMember
+from .database import engine, get_session
+from .models import Admission, Appointment, Bed, ClinicalRecord, Department, Facility, FacilityMembership, InsuranceClaim, Invoice, InvoicePayment, LabResult, LoginSession, Medication, Patient, Prescription, StaffMember, UserAccount, utc_now
+from .security import (
+    ALLOWED_ORIGINS,
+    SESSION_COOKIE,
+    DUMMY_PASSWORD_HASH,
+    _token_digest,
+    clear_login_cookie,
+    create_login_session,
+    enforce_request_access,
+    verify_password,
+)
 from .schemas import (
     AdmissionCreate, AdmissionRead, AppointmentCreate, AppointmentRead, AppointmentUpdate, BedRead, BedUpdate,
     ClinicalRecordCreate, ClinicalRecordRead, DepartmentCreate, DepartmentRead, DepartmentUpdate, InsuranceClaimCreate, InsuranceClaimRead, InsuranceClaimUpdate,
-    InvoiceRead, LabCreate, LabRead, LabStatusUpdate, MedicationRead,
-    PatientCreate, PatientRead, PaymentCreate, PaymentRead, PrescriptionCreate, PrescriptionRead, StaffRead, StaffShiftUpdate, StockAdjustment,
+    InvoiceRead, LabCreate, LabRead, LabStatusUpdate, LoginRequest, MedicationRead,
+    PatientCreate, PatientRead, PatientSummaryRead, PaymentCreate, PaymentRead, PrescriptionCreate, PrescriptionRead, StaffRead, StaffShiftUpdate, StockAdjustment,
 )
-
-
-async def initialize_database() -> None:
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-        patient_columns = await connection.run_sync(lambda sync_connection: {column["name"] for column in inspect(sync_connection).get_columns("patients")})
-        if "emergency_contact_name" not in patient_columns:
-            await connection.execute(text("ALTER TABLE patients ADD COLUMN emergency_contact_name VARCHAR(160) NOT NULL DEFAULT ''"))
-        if "emergency_contact_phone" not in patient_columns:
-            await connection.execute(text("ALTER TABLE patients ADD COLUMN emergency_contact_phone VARCHAR(40) NOT NULL DEFAULT ''"))
-        medication_columns = await connection.run_sync(lambda sync_connection: {column["name"] for column in inspect(sync_connection).get_columns("medications")})
-        if "supplier_name" not in medication_columns:
-            await connection.execute(text("ALTER TABLE medications ADD COLUMN supplier_name VARCHAR(160) NOT NULL DEFAULT ''"))
-        if "expiry_date" not in medication_columns:
-            await connection.execute(text("ALTER TABLE medications ADD COLUMN expiry_date DATE"))
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    await initialize_database()
     yield
     await engine.dispose()
 
 
-app = FastAPI(title="Northstar Hospital Management System API", version="0.1.0", lifespan=lifespan)
-origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:8080,http://localhost:5173").split(",")
-app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"])
+app = FastAPI(
+    title="Northstar Hospital Management System API",
+    version="0.2.0",
+    lifespan=lifespan,
+    dependencies=[Depends(enforce_request_access)],
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=sorted(ALLOWED_ORIGINS),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.post("/api/auth/login")
+async def login(payload: LoginRequest, response: Response, session: AsyncSession = Depends(get_session)):
+    email = payload.email.strip().lower()
+    user = await session.scalar(
+        select(UserAccount)
+        .where(UserAccount.email == email)
+        .execution_options(allow_unscoped=True)
+    )
+    password_valid = verify_password(
+        payload.password,
+        user.password_hash if user else DUMMY_PASSWORD_HASH,
+    )
+    if not user or not password_valid:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    memberships = (
+        await session.scalars(
+            select(FacilityMembership)
+            .where(FacilityMembership.user_id == user.id, FacilityMembership.is_active.is_(True))
+            .execution_options(allow_unscoped=True)
+        )
+    ).all()
+    if not user.is_active or len(memberships) != 1:
+        raise HTTPException(status_code=401, detail="Account is inactive or not assigned to one facility")
+
+    membership = memberships[0]
+    facility = await session.scalar(
+        select(Facility)
+        .where(Facility.id == membership.facility_id)
+        .execution_options(allow_unscoped=True)
+    )
+    if not facility:
+        raise HTTPException(status_code=401, detail="Account facility is unavailable")
+
+    await create_login_session(user, membership, session, response)
+    return {
+        "id": user.id,
+        "email": user.email,
+        "full_name": user.full_name,
+        "role": membership.role,
+        "facility_name": facility.name,
+    }
+
+
+@app.get("/api/auth/me")
+async def current_user(request: Request):
+    principal = request.state.principal
+    return {
+        "id": principal.user_id,
+        "email": principal.email,
+        "full_name": principal.full_name,
+        "role": principal.role,
+        "facility_name": principal.facility_name,
+    }
+
+
+@app.post("/api/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(request: Request, response: Response, session: AsyncSession = Depends(get_session)):
+    token = request.cookies.get(SESSION_COOKIE)
+    auth_session = await session.scalar(
+        select(LoginSession)
+        .where(LoginSession.token_hash == _token_digest(token))
+        .execution_options(allow_unscoped=True)
+    )
+    if auth_session and auth_session.revoked_at is None:
+        auth_session.revoked_at = utc_now()
+        await session.commit()
+    clear_login_cookie(response)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @app.get("/health")
@@ -63,12 +138,15 @@ async def dashboard_summary(session: AsyncSession = Depends(get_session)):
     return {"patient_count": patient_count, "appointments_today": visits_today, "available_beds": available_beds, "bed_capacity": bed_capacity, "pending_labs": pending_labs, "low_stock_items": low_stock}
 
 
-@app.get("/api/patients", response_model=list[PatientRead])
-async def list_patients(q: str | None = Query(default=None, max_length=100), limit: int = Query(default=50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
+@app.get("/api/patients", response_model=list[PatientRead | PatientSummaryRead])
+async def list_patients(request: Request, q: str | None = Query(default=None, max_length=100), limit: int = Query(default=50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
     query = select(Patient).order_by(Patient.full_name).limit(limit)
     if q:
         query = query.where(Patient.full_name.ilike(f"%{q}%") | Patient.medical_record_number.ilike(f"%{q}%"))
-    return (await session.scalars(query)).all()
+    patients = (await session.scalars(query)).all()
+    if request.state.principal.role in {"laboratory_technician", "pharmacist", "accountant"}:
+        return [PatientSummaryRead.model_validate(patient) for patient in patients]
+    return patients
 
 
 @app.post("/api/patients", response_model=PatientRead, status_code=status.HTTP_201_CREATED)
