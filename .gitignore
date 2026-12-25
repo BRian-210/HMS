@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+web/.env.local
+web/node_modules/
+web/dist/
+services/api/.venv/
+services/api/venv/
+services/api/**/__pycache__/
+*.py[cod]
+*.tsbuildinfo
